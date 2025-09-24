@@ -298,3 +298,84 @@
   true
 )
 
+;; Validates physician authority across multiple records with enhanced security
+(define-public (validate-physician-authority 
+  (physician-address principal) 
+  (record-ids (list 10 uint))
+  (minimum-records uint)
+)
+  (let
+    (
+      (authority-count (fold count-physician-records record-ids u0))
+      (total-checked (len record-ids))
+    )
+    ;; Input validation
+    (asserts! (> (len record-ids) u0) ERR_INVALID_DATA_SIZE)
+    (asserts! (<= (len record-ids) u10) ERR_INVALID_DATA_SIZE)
+    (asserts! (> minimum-records u0) ERR_INVALID_MAGNITUDE)
+    (asserts! (<= minimum-records (len record-ids)) ERR_INVALID_MAGNITUDE)
+
+    ;; Security check - only physicians or admin can validate authority
+    (asserts! (or
+      (is-eq tx-sender physician-address)
+      (is-eq tx-sender protocol-administrator)
+    ) ERR_ACCESS_DENIED)
+
+    ;; Verify minimum authority threshold is met
+    (asserts! (>= authority-count minimum-records) ERR_UNAUTHORIZED_MEDIC)
+
+    (ok {
+      physician: physician-address,
+      authorized-records: authority-count,
+      total-records-checked: total-checked,
+      authority-percentage: (/ (* authority-count u100) total-checked),
+      validation-block: block-height
+    })
+  )
+)
+
+;; Verifies record integrity and ownership with enhanced security checks
+(define-public (verify-record-integrity (record-id uint) (expected-magnitude uint) (expected-physician principal))
+  (let
+    (
+      (record-data (unwrap! (map-get? health-records { record-id: record-id }) ERR_RECORD_NOT_FOUND))
+      (actual-magnitude (get data-magnitude record-data))
+      (actual-physician (get authorized-physician record-data))
+      (creation-height (get creation-block record-data))
+    )
+    ;; Validate input parameters
+    (asserts! (record-exists? record-id) ERR_RECORD_NOT_FOUND)
+    (asserts! (> expected-magnitude u0) ERR_INVALID_MAGNITUDE)
+    (asserts! (< expected-magnitude u1000000000) ERR_INVALID_MAGNITUDE)
+
+    ;; Verify data integrity
+    (asserts! (is-eq actual-magnitude expected-magnitude) ERR_INVALID_MAGNITUDE)
+    (asserts! (is-eq actual-physician expected-physician) ERR_UNAUTHORIZED_MEDIC)
+    (asserts! (>= creation-height u1) ERR_INVALID_DATA_SIZE)
+
+    ;; Additional security check - ensure caller has legitimate access
+    (asserts! (or 
+      (is-eq tx-sender actual-physician)
+      (is-some (map-get? access-permissions { record-id: record-id, accessor-address: tx-sender }))
+    ) ERR_ACCESS_DENIED)
+
+    (ok {
+      verified: true,
+      magnitude: actual-magnitude,
+      physician: actual-physician,
+      creation-block: creation-height
+    })
+  )
+)
+
+;; Helper function to count records where physician has authority
+(define-private (count-physician-records (record-id uint) (current-count uint))
+  (match (map-get? health-records { record-id: record-id })
+    record-data
+      (if (is-eq (get authorized-physician record-data) tx-sender)
+        (+ current-count u1)
+        current-count
+      )
+    current-count
+  )
+)
